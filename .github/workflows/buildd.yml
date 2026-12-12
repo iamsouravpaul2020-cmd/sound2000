@@ -1,0 +1,74 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Find project folder
+        run: |
+          F=$(find . -name settings.gradle.kts -not -path './.git/*' | head -1)
+          echo "PROJECT_DIR=$(dirname "$F")" >> "$GITHUB_ENV"
+          echo "Project folder: $(dirname "$F")"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Prepare Android SDK (already installed on the runner)
+        run: |
+          echo "SDK at: $ANDROID_HOME"
+          sudo chown -R "$USER":"$(id -gn)" "$ANDROID_HOME"
+          mkdir -p "$ANDROID_HOME/licenses"
+          printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n" >> "$ANDROID_HOME/licenses/android-sdk-license"
+          echo "sdk.dir=$ANDROID_HOME" > "$PROJECT_DIR/local.properties"
+          echo "NDKs installed:"; ls "$ANDROID_HOME/ndk" || true
+          echo "CMakes installed:"; ls "$ANDROID_HOME/cmake" || true
+          NDK_VER=$(ls "$ANDROID_HOME/ndk" 2>/dev/null | sort -V | awk -F. '$1>=25' | head -1)
+          if [ -n "$NDK_VER" ]; then
+            echo "Using preinstalled NDK $NDK_VER"
+            sed -i "s/compileSdk = 33/compileSdk = 33\n    ndkVersion = \"$NDK_VER\"/" "$PROJECT_DIR/app/build.gradle.kts"
+          fi
+          CM_VER=$(ls "$ANDROID_HOME/cmake" 2>/dev/null | sort -V | tail -1)
+          if [ -n "$CM_VER" ]; then
+            echo "Using preinstalled CMake $CM_VER"
+            sed -i "s/version = \"3.22.1\"/version = \"$CM_VER\"/" "$PROJECT_DIR/app/build.gradle.kts"
+          fi
+          cat "$PROJECT_DIR/app/build.gradle.kts"
+
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: 8.2
+
+      - name: Build debug APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          set +e
+          gradle assembleDebug --no-daemon --console=plain > build.log 2>&1
+          STATUS=$?
+          tail -n 40 build.log
+          if [ $STATUS -ne 0 ]; then
+            MSG=$(grep -m1 -A 14 -E "What went wrong|^e: |error:" build.log | tr '\n' '|' | cut -c1-1500)
+            echo "::error title=BUILD FAILED - send a photo of this::$MSG"
+            exit $STATUS
+          fi
+
+      - name: ERROR SUMMARY (open this step if the build failed)
+        if: failure()
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          echo "=========== READ THIS ==========="
+          grep -n -A 12 "What went wrong" build.log | head -40
+          echo "----- compiler errors -----"
+          grep -n -E "^e: |error:|Execution failed" build.log | head -20
+          echo "=========== END ==========="
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GameSoundboard-apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
