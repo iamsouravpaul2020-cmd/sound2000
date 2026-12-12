@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(soundboard LANGUAGES CXX)
+find_package(oboe REQUIRED CONFIG)
+add_library(soundboard SHARED engine.cpp)
+target_link_libraries(soundboard oboe::oboe log)
